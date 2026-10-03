@@ -1,7 +1,6 @@
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/server';
 import AreaChips from '@/components/clerk/AreaChips';
-import ApplyButton from '@/components/clerk/ApplyButton';
 
 export default async function Clerkships({
   searchParams,
@@ -16,16 +15,12 @@ export default async function Clerkships({
     .from('profiles').select('verification').eq('id', user!.id).single();
 
   let q = supabase.from('clerkships')
-    .select('id, org, title, body, area, created_at, posted_by')
+    .select('id, org, title, body, area, apply_url, created_at')
     .eq('status', 'open')
     .order('created_at', { ascending: false });
   if (area && area !== 'All') q = q.eq('area', area);
 
   const { data: rows } = await q;
-
-  const { data: mine } = await supabase
-    .from('clerkship_applications').select('clerkship_id').eq('user_id', user!.id);
-  const applied = new Set((mine ?? []).map(m => m.clerkship_id));
 
   return (
     <>
@@ -57,12 +52,12 @@ export default async function Clerkships({
           </div>
           <h3 className="mt-2">{c.title}</h3>
           <p className="text-sm" style={{ color: 'var(--mute)' }}>{c.org}</p>
-          <p className="mt-2 text-sm whitespace-pre-wrap">{c.body}</p>
-          <div className="mt-3 flex items-center gap-3">
-            <ApplyButton clerkshipId={c.id} applied={applied.has(c.id)} />
-            <Link href={`/clerkships/${c.id}`} className="text-sm underline"
-                  style={{ color: 'var(--mute)' }}>Details</Link>
-          </div>
+          <p className="mt-2 line-clamp-3 text-sm whitespace-pre-wrap">{c.body}</p>
+          <Link href={`/clerkships/${c.id}`}
+                className="mt-3 inline-block rounded-md px-4 py-2 text-sm font-semibold"
+                style={{ background: 'var(--acc)', color: 'var(--on)' }}>
+            View details
+          </Link>
         </div>
       ))}
     </>
