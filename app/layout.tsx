@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from 'next';
 import { Fraunces, IBM_Plex_Sans } from 'next/font/google';
 import PwaSetup from '@/components/PwaSetup';
 import './globals.css';
+import ThemeProvider from '@/components/profile/ThemeProvider';
 
 const fraunces = Fraunces({ subsets: ['latin'], variable: '--font-fraunces' });
 const plex = IBM_Plex_Sans({
@@ -25,6 +26,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="en" className={`${fraunces.variable} ${plex.variable}`}>
       <body>
+        <ThemeProvider />
         <div className="mx-auto max-w-[560px] px-4 pb-28 pt-4">{children}</div>
         <PwaSetup />
       </body>

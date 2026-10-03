@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { createClient } from '@/lib/supabase/server';
 import VerificationForm from '@/components/VerificationForm';
 import PracticeArea from '@/components/profile/PracticeArea';
+import ThemePicker from '@/components/profile/ThemePicker';
 
 const LABEL: Record<string, string> = {
   verified: 'Verified on the Roll',
@@ -63,6 +64,10 @@ export default async function Profile() {
       <div className="mt-3 rounded-lg border p-4"
            style={{ background: 'var(--card)', borderColor: 'var(--line)' }}>
         <PracticeArea current={profile?.practice_area ?? null} />
+      </div>
+
+      <div className="mt-3">
+        <ThemePicker />
       </div>
 
       <div className="mt-3 grid grid-cols-2 gap-3">
