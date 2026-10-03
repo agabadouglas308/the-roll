@@ -2,23 +2,23 @@
 import { useState, useTransition } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { useRouter } from 'next/navigation';
-
-const AREAS = ['Litigation', 'Land Law', 'Commercial', 'Data Protection'];
+import { CLERK_AREAS } from '@/lib/constants/clerkAreas';
 
 function normalizeUrl(v: string) {
   const t = v.trim();
   if (!t) return '';
-  if (/^https?:\/\//i.test(t)) return t;
-  return 'https://' + t;
+  return /^https?:\/\//i.test(t) ? t : 'https://' + t;
 }
 
 export default function NewClerkshipForm() {
   const supabase = createClient();
   const router = useRouter();
+
   const [org, setOrg] = useState('');
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
-  const [area, setArea] = useState('Litigation');
+  const [area, setArea] = useState<string>(CLERK_AREAS[0]);
+  const [otherArea, setOtherArea] = useState('');
   const [applyUrl, setApplyUrl] = useState('');
   const [err, setErr] = useState('');
   const [pending, start] = useTransition();
@@ -26,8 +26,12 @@ export default function NewClerkshipForm() {
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setErr('');
+
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) { setErr('Not signed in.'); return; }
+
+    const finalArea =
+      area === 'Other' ? (otherArea.trim() || 'Other') : area;
 
     const url = normalizeUrl(applyUrl);
     if (url && !/^https?:\/\/[^\s]+\.[^\s]+/i.test(url)) {
@@ -39,7 +43,7 @@ export default function NewClerkshipForm() {
       org: org.trim(),
       title: title.trim(),
       body: body.trim(),
-      area,
+      area: finalArea,
       apply_url: url || null,
       posted_by: user.id,
     });
@@ -56,6 +60,7 @@ export default function NewClerkshipForm() {
 
       <label className="block text-sm" style={{ color: 'var(--mute)' }}>Title</label>
       <input required value={title} onChange={e => setTitle(e.target.value)}
+             placeholder="e.g. Two law clerks — litigation"
              className="mt-1 mb-3 w-full rounded-md border p-3"
              style={{ background: 'var(--bg)', borderColor: 'var(--line)', color: 'var(--ink)' }} />
 
@@ -63,8 +68,19 @@ export default function NewClerkshipForm() {
       <select value={area} onChange={e => setArea(e.target.value)}
               className="mt-1 mb-3 w-full rounded-md border p-3"
               style={{ background: 'var(--bg)', borderColor: 'var(--line)', color: 'var(--ink)' }}>
-        {AREAS.map(a => <option key={a}>{a}</option>)}
+        {CLERK_AREAS.map(a => <option key={a} value={a}>{a}</option>)}
       </select>
+
+      {area === 'Other' && (
+        <input
+          value={otherArea}
+          onChange={e => setOtherArea(e.target.value)}
+          placeholder="Type the practice area"
+          maxLength={60}
+          className="mb-3 w-full rounded-md border p-3"
+          style={{ background: 'var(--bg)', borderColor: 'var(--line)', color: 'var(--ink)' }}
+        />
+      )}
 
       <label className="block text-sm" style={{ color: 'var(--mute)' }}>
         Application link (optional — the firm&apos;s own page)
@@ -79,7 +95,7 @@ export default function NewClerkshipForm() {
       />
 
       <label className="block text-sm" style={{ color: 'var(--mute)' }}>Description</label>
-      <textarea required rows={5} value={body} onChange={e => setBody(e.target.value)}
+      <textarea required rows={6} value={body} onChange={e => setBody(e.target.value)}
                 placeholder="Role, requirements, how to apply, deadline, contact…"
                 className="mt-1 mb-3 w-full rounded-md border p-3"
                 style={{ background: 'var(--bg)', borderColor: 'var(--line)', color: 'var(--ink)' }} />

@@ -1,7 +1,6 @@
 'use client';
 import { useRouter, useSearchParams } from 'next/navigation';
-
-const AREAS = ['All', 'Litigation', 'Land Law', 'Commercial', 'Data Protection'];
+import { CLERK_AREAS } from '@/lib/constants/clerkAreas';
 
 export default function AreaChips({ current }: { current: string }) {
   const router = useRouter();
@@ -9,13 +8,16 @@ export default function AreaChips({ current }: { current: string }) {
 
   function set(a: string) {
     const q = new URLSearchParams(params.toString());
-    if (a === 'All') q.delete('area'); else q.set('area', a);
+    if (a === 'All') q.delete('area');
+    else q.set('area', a);
     router.push(`/clerkships${q.toString() ? '?' + q.toString() : ''}`);
   }
 
+  const list = ['All', ...CLERK_AREAS];
+
   return (
     <div className="mb-4 flex flex-wrap gap-2">
-      {AREAS.map(a => {
+      {list.map(a => {
         const on = a === current;
         return (
           <button key={a} onClick={() => set(a)}
