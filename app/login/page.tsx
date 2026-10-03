@@ -36,31 +36,41 @@ export default function Login() {
   }
 
   return (
-    <div className="pt-10">
+    <div className="flex min-h-[80vh] flex-col justify-center pt-10">
       <h1 className="text-[34px] leading-tight">The Roll</h1>
-      <p style={{ color: 'var(--mute)' }} className="mt-1">
+      <p className="mt-2 text-[15px]" style={{ color: 'var(--mute)' }}>
+        For everyone on the Roll of Advocates, and everyone about to be.
+      </p>
+
+      <p className="mt-6 text-sm" style={{ color: 'var(--mute)' }}>
         {mode === 'signin' ? 'Sign in to the network.' : 'Create your account.'}
       </p>
-      <form onSubmit={submit} className="mt-6">
+
+      <form onSubmit={submit} className="mt-3">
         <label className="text-sm" style={{ color: 'var(--mute)' }}>Email</label>
         <input type="email" required value={email}
           onChange={e => setEmail(e.target.value)}
           className="mt-1 mb-3 w-full rounded-md border p-3"
           style={{ background: 'var(--bg)', borderColor: 'var(--line)', color: 'var(--ink)' }} />
+
         <label className="text-sm" style={{ color: 'var(--mute)' }}>Password</label>
         <input type="password" required minLength={6} value={password}
           onChange={e => setPassword(e.target.value)}
           className="mt-1 mb-3 w-full rounded-md border p-3"
           style={{ background: 'var(--bg)', borderColor: 'var(--line)', color: 'var(--ink)' }} />
+
         <button disabled={busy} className="w-full rounded-md p-3 font-semibold"
           style={{ background: 'var(--acc)', color: 'var(--on)' }}>
           {busy ? '…' : mode === 'signin' ? 'Sign in' : 'Create account'}
         </button>
+
         {err && <p className="mt-2 text-sm" style={{ color: 'var(--acc)' }}>{err}</p>}
       </form>
+
       <button
         onClick={() => { setMode(m => m === 'signin' ? 'signup' : 'signin'); setErr(''); }}
-        className="mt-4 text-sm underline" style={{ color: 'var(--mute)' }}>
+        className="mt-4 self-start text-sm underline"
+        style={{ color: 'var(--mute)' }}>
         {mode === 'signin' ? 'Need an account? Sign up' : 'Already have one? Sign in'}
       </button>
     </div>
