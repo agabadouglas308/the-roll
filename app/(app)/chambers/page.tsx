@@ -15,9 +15,6 @@ export default async function ChambersList() {
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
 
-  const { data: profile } = await supabase
-    .from('profiles').select('verification').eq('id', user!.id).single();
-
   const { data: live } = await supabase
     .from('chambers')
     .select(`id, topic, type, started_at, host_id, host:profiles!chambers_host_id_fkey(name), chamber_participants(count)`)
@@ -43,7 +40,7 @@ export default async function ChambersList() {
               style={{ color: 'var(--mute)' }}>Notifications</Link>
       </div>
 
-      {profile?.verification === 'verified' && <StartChamber />}
+      <StartChamber />
 
       <div className="my-4 flex items-center gap-3 text-[15px]" style={{ color: 'var(--acc)' }}>
         <span className="h-px flex-1" style={{ background: 'var(--line)' }} />
