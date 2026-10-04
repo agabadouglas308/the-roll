@@ -37,9 +37,6 @@ export default async function Feed() {
             <span className="align-top text-[11px] font-semibold"
                   style={{ color: 'var(--grn)' }}>VERIFIED</span>
           </h1>
-          <p className="mt-1 max-w-[30ch]" style={{ color: 'var(--mute)' }}>
-            For everyone on the Roll of Advocates, and everyone about to be.
-          </p>
         </div>
         <div className="flex items-center gap-1">
           <SearchButton />
