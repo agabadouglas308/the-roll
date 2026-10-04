@@ -13,7 +13,7 @@ import {
   ConnectionState,
   RoomEvent,
   type Participant,
-  type Room,
+  type RemoteParticipant,
 } from 'livekit-client';
 import { createClient } from '@/lib/supabase/client';
 import { ini } from '@/lib/utils';
@@ -42,13 +42,12 @@ type Row = {
   hand: boolean;
   micOn: boolean;
   speaking: boolean;
-  live: boolean;
 };
 
 type Reaction = { id: number; emoji: string };
 
 export default function ChamberClient(props: Props) {
-  const [creds, setCreds] = useState<{ token: string; url: string; canPublish: boolean; role: Role } | null>(null);
+  const [creds, setCreds] = useState<{ token: string; url: string; canPublish: boolean } | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
@@ -78,17 +77,14 @@ export default function ChamberClient(props: Props) {
       video={false}
     >
       <RoomAudioRenderer />
-      <ChamberUI {...props} initialCanPublish={creds.canPublish} initialRole={creds.role} />
+      <ChamberUI {...props} />
     </LiveKitRoom>
   );
 }
 
 const REACTIONS = ['👏', '🔥', '❤️', '😂', '💯', '🙌'];
 
-function ChamberUI({
-  chamberId, topic, hostName, hostId, currentUserId,
-  initialCanPublish, initialRole,
-}: Props & { initialCanPublish: boolean; initialRole: Role }) {
+function ChamberUI({ chamberId, topic, hostName, hostId, currentUserId }: Props) {
   const router = useRouter();
   const supabase = createClient();
   const room = useRoomContext();
@@ -103,16 +99,31 @@ function ChamberUI({
   const [reactions, setReactions] = useState<Reaction[]>([]);
   const [reactOpen, setReactOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
-  const [refreshKey, setRefreshKey] = useState(0);
+  const [audioBlocked, setAudioBlocked] = useState(false);
+  const [permVersion, setPermVersion] = useState(0);
+  const [micError, setMicError] = useState<string | null>(null);
 
-  // When refreshKey changes, we force a token refetch by reloading the page.
-  // Simpler and more reliable than trying to hot-swap tokens.
+  // ── Audio unlock: browsers gate remote audio until a user gesture ──
   useEffect(() => {
-    if (refreshKey === 0) return;
-    // The server page will re-mint the token on next navigation.
-    router.refresh();
-  }, [refreshKey, router]);
+    if (!room) return;
+    const check = () => setAudioBlocked(!room.canPlaybackAudio);
+    check();
+    room.on(RoomEvent.AudioPlaybackStatusChanged, check);
+    return () => { room.off(RoomEvent.AudioPlaybackStatusChanged, check); };
+  }, [room]);
 
+  async function unlockAudio() {
+    if (!room) return;
+    try {
+      await room.startAudio();
+      setAudioBlocked(false);
+    } catch (e: any) {
+      setToast(e?.message ?? 'Could not start audio');
+      setTimeout(() => setToast(null), 3000);
+    }
+  }
+
+  // ── Load DB participants + realtime ──
   const load = useCallback(async () => {
     const { data } = await supabase
       .from('chamber_participants')
@@ -136,75 +147,35 @@ function ChamberUI({
       .channel(`chamber:${chamberId}`)
       .on('postgres_changes',
         { event: '*', schema: 'public', table: 'chamber_participants', filter: `chamber_id=eq.${chamberId}` },
-        (payload: any) => {
-          load();
-          // If our own role changed, refetch the token by re-navigating.
-          if (payload.new?.user_id === currentUserId && payload.new?.role !== payload.old?.role) {
-            setRefreshKey(k => k + 1);
-          }
-        })
+        () => load())
       .on('postgres_changes',
         { event: 'UPDATE', schema: 'public', table: 'chambers', filter: `id=eq.${chamberId}` },
         (payload: any) => { if (payload.new.status === 'ended') router.push('/chambers'); })
       .subscribe();
     return () => { supabase.removeChannel(ch); };
-  }, [supabase, chamberId, load, router, currentUserId]);
+  }, [supabase, chamberId, load, router]);
 
-  // When LiveKit tells us our own permissions changed, re-render.
+  // ── React to permission changes so the mic button updates ──
   useEffect(() => {
     if (!room) return;
-    const onPerm = () => {
-      // localParticipant permissions updated by server; nothing to do,
-      // the useLocalParticipant hook re-renders with new values.
+    const onPerm = (
+      _prev: unknown,
+      p: Participant | undefined
+    ) => {
+      if (p && p.identity === currentUserId) {
+        setPermVersion(v => v + 1);
+        setToast('You can now speak');
+        setTimeout(() => setToast(null), 3000);
+      }
     };
-    room.on(RoomEvent.ParticipantPermissionsChanged, onPerm);
-    return () => { room.off(RoomEvent.ParticipantPermissionsChanged, onPerm); };
-  }, [room]);
+    room.on(RoomEvent.ParticipantPermissionsChanged, onPerm as any);
+    return () => { room.off(RoomEvent.ParticipantPermissionsChanged, onPerm as any); };
+  }, [room, currentUserId]);
 
-  const rows: Row[] = useMemo(() => {
-    const seen = new Set<string>();
-    const merged: Row[] = lkParticipants.map(p => {
-      seen.add(p.identity);
-      const row = db[p.identity];
-      return {
-        identity: p.identity,
-        name: p.name || row?.name || 'Advocate',
-        role: p.identity === hostId ? 'host' : (row?.role ?? 'listener'),
-        hand: row?.hand_raised ?? false,
-        micOn: p.isMicrophoneEnabled ?? false,
-        speaking: p.isSpeaking ?? false,
-        live: true,
-      };
-    });
-    Object.values(db).forEach(r => {
-      if (seen.has(r.user_id)) return;
-      merged.push({
-        identity: r.user_id,
-        name: r.name,
-        role: r.user_id === hostId ? 'host' : r.role,
-        hand: r.hand_raised,
-        micOn: false,
-        speaking: false,
-        live: false,
-      });
-    });
-    const rank = (r: Row) => r.role === 'host' ? 0 : r.role === 'speaker' ? 1 : r.hand ? 2 : 3;
-    return merged.sort((a, b) => rank(a) - rank(b));
-  }, [lkParticipants, db, hostId]);
-
-  const speakers = rows.filter(r => r.role === 'host' || r.role === 'speaker');
-  const listeners = rows.filter(r => r.role === 'listener');
-  const requests = listeners.filter(r => r.hand);
-
-  const myRow = db[currentUserId];
-  const myRole: Role = isHost ? 'host' : (myRow?.role ?? initialRole);
-  // Source of truth for mic: LiveKit's own permission, refreshed from token.
-  const lkCanPublish = localParticipant?.permissions?.canPublish ?? initialCanPublish;
-  const micOn = localParticipant?.isMicrophoneEnabled ?? false;
-
+  // ── Reactions + admin signals via data channel ──
   useEffect(() => {
     if (!room) return;
-    const handler = (payload: Uint8Array, participant?: Participant) => {
+    const handler = (payload: Uint8Array, participant?: RemoteParticipant) => {
       try {
         const msg = JSON.parse(new TextDecoder().decode(payload));
         if (msg.type === 'reaction') {
@@ -212,11 +183,9 @@ function ChamberUI({
         } else if (msg.type === 'promoted' && msg.target === currentUserId) {
           setToast('You have been invited to speak');
           setTimeout(() => setToast(null), 4000);
-          setRefreshKey(k => k + 1);
         } else if (msg.type === 'demoted' && msg.target === currentUserId) {
           setToast('You were moved to listener');
           setTimeout(() => setToast(null), 4000);
-          setRefreshKey(k => k + 1);
         } else if (msg.type === 'removed' && msg.target === currentUserId) {
           setToast('The host removed you from this chamber');
           setTimeout(() => router.push('/chambers'), 1500);
@@ -236,27 +205,87 @@ function ChamberUI({
 
   async function sendReaction(emoji: string) {
     pushReaction(emoji);
-    try {
-      await localParticipant?.publishData(
-        new TextEncoder().encode(JSON.stringify({ type: 'reaction', emoji })),
-        { reliable: false }
-      );
-    } catch {}
+    if (room) {
+      try {
+        await room.localParticipant.publishData(
+          new TextEncoder().encode(JSON.stringify({ type: 'reaction', emoji })),
+          { reliable: false }
+        );
+      } catch (e: any) {
+        console.warn('publishData failed', e);
+      }
+    }
     setReactOpen(false);
   }
 
+  // ── Rows merged from LiveKit + DB ──
+  const rows: Row[] = useMemo(() => {
+    const seen = new Set<string>();
+    const merged: Row[] = lkParticipants.map(p => {
+      seen.add(p.identity);
+      const row = db[p.identity];
+      return {
+        identity: p.identity,
+        name: p.name || row?.name || 'Advocate',
+        role: p.identity === hostId ? 'host' : (row?.role ?? 'listener'),
+        hand: row?.hand_raised ?? false,
+        micOn: p.isMicrophoneEnabled ?? false,
+        speaking: p.isSpeaking ?? false,
+      };
+    });
+    Object.values(db).forEach(r => {
+      if (seen.has(r.user_id)) return;
+      merged.push({
+        identity: r.user_id,
+        name: r.name,
+        role: r.user_id === hostId ? 'host' : r.role,
+        hand: r.hand_raised,
+        micOn: false,
+        speaking: false,
+      });
+    });
+    const rank = (r: Row) => r.role === 'host' ? 0 : r.role === 'speaker' ? 1 : r.hand ? 2 : 3;
+    return merged.sort((a, b) => rank(a) - rank(b));
+  }, [lkParticipants, db, hostId]);
+
+  const speakers = rows.filter(r => r.role === 'host' || r.role === 'speaker');
+  const listeners = rows.filter(r => r.role === 'listener');
+  const requests = listeners.filter(r => r.hand);
+
+  const myRow = db[currentUserId];
+  const myRole: Role = isHost ? 'host' : (myRow?.role ?? 'listener');
+
+  // Read canPublish fresh each render, keyed on permVersion.
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const _v = permVersion;
+  const lkCanPublish = !!(localParticipant?.permissions?.canPublish ?? (isHost || myRole === 'speaker'));
+  const micOn = localParticipant?.isMicrophoneEnabled ?? false;
+
   async function toggleMic() {
-    if (!localParticipant) return;
+    if (!localParticipant || !room) return;
     if (!lkCanPublish) {
       setToast('You do not have permission to speak');
       setTimeout(() => setToast(null), 2500);
       return;
     }
+    setMicError(null);
     try {
-      await localParticipant.setMicrophoneEnabled(!localParticipant.isMicrophoneEnabled);
+      // Make sure audio context is unlocked before publishing.
+      if (!room.canPlaybackAudio) {
+        try { await room.startAudio(); } catch {}
+      }
+      const next = !localParticipant.isMicrophoneEnabled;
+      await localParticipant.setMicrophoneEnabled(next);
+      if (next) {
+        setToast('Mic on');
+        setTimeout(() => setToast(null), 1500);
+      }
     } catch (e: any) {
-      setToast(e?.message ?? 'Microphone not available');
-      setTimeout(() => setToast(null), 3000);
+      const msg = e?.message ?? 'Microphone unavailable';
+      setMicError(msg);
+      setToast(msg);
+      setTimeout(() => setToast(null), 4000);
+      console.error('[mic]', e);
     }
   }
 
@@ -287,14 +316,16 @@ function ChamberUI({
       setTimeout(() => setToast(null), 3000);
       return;
     }
-    if (targetUserId && action !== 'mute') {
+    if (targetUserId && action !== 'mute' && room) {
       const type = action === 'promote' ? 'promoted' : 'demoted';
       try {
-        await localParticipant?.publishData(
+        await room.localParticipant.publishData(
           new TextEncoder().encode(JSON.stringify({ type, target: targetUserId })),
           { reliable: true }
         );
-      } catch {}
+      } catch (e: any) {
+        console.warn('publishData failed', e);
+      }
     }
     if (action === 'end') router.push('/chambers');
   }
@@ -337,6 +368,14 @@ function ChamberUI({
       <p className="text-sm" style={{ color: 'var(--mute)' }}>
         {hostName} · {speakers.length} speaking · {listeners.length} listening{status}
       </p>
+
+      {audioBlocked && (
+        <button onClick={unlockAudio}
+                className="mt-3 w-full rounded-md px-4 py-3 font-semibold"
+                style={{ background: 'var(--acc)', color: 'var(--on)' }}>
+          🔊 Tap to enable audio
+        </button>
+      )}
 
       <div className="mt-5">
         <div className="mb-2 text-xs font-semibold uppercase tracking-wide" style={{ color: 'var(--mute)' }}>
@@ -478,6 +517,13 @@ function ChamberUI({
           </button>
         )}
       </div>
+
+      {micError && (
+        <p className="fixed inset-x-0 mx-auto max-w-[560px] px-4 text-center text-xs"
+           style={{ bottom: 'calc(120px + env(safe-area-inset-bottom, 0px))', color: 'var(--acc)' }}>
+          {micError}
+        </p>
+      )}
 
       {sheet && (
         <div className="fixed inset-0 z-50 flex items-end" onClick={() => setSheet(null)}>
