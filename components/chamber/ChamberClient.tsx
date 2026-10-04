@@ -9,7 +9,12 @@ import {
   useConnectionState,
   useRoomContext,
 } from '@livekit/components-react';
-import { ConnectionState, RoomEvent, type Participant } from 'livekit-client';
+import {
+  ConnectionState,
+  RoomEvent,
+  type Participant,
+  type Room,
+} from 'livekit-client';
 import { createClient } from '@/lib/supabase/client';
 import { ini } from '@/lib/utils';
 
@@ -28,7 +33,6 @@ type DBP = {
   role: Role;
   hand_raised: boolean;
   name: string;
-  joined_at: string;
 };
 
 type Row = {
@@ -38,17 +42,13 @@ type Row = {
   hand: boolean;
   micOn: boolean;
   speaking: boolean;
-  live: boolean; // connected to LiveKit
+  live: boolean;
 };
 
-type Reaction = { id: number; emoji: string; name: string };
-
-// ─────────────────────────────────────────────────────────────
-// Outer wrapper: fetch token, mount LiveKitRoom
-// ─────────────────────────────────────────────────────────────
+type Reaction = { id: number; emoji: string };
 
 export default function ChamberClient(props: Props) {
-  const [creds, setCreds] = useState<{ token: string; url: string } | null>(null);
+  const [creds, setCreds] = useState<{ token: string; url: string; canPublish: boolean; role: Role } | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
@@ -78,18 +78,17 @@ export default function ChamberClient(props: Props) {
       video={false}
     >
       <RoomAudioRenderer />
-      <ChamberUI {...props} />
+      <ChamberUI {...props} initialCanPublish={creds.canPublish} initialRole={creds.role} />
     </LiveKitRoom>
   );
 }
 
-// ─────────────────────────────────────────────────────────────
-// Inner UI
-// ─────────────────────────────────────────────────────────────
-
 const REACTIONS = ['👏', '🔥', '❤️', '😂', '💯', '🙌'];
 
-function ChamberUI({ chamberId, topic, hostName, hostId, currentUserId }: Props) {
+function ChamberUI({
+  chamberId, topic, hostName, hostId, currentUserId,
+  initialCanPublish, initialRole,
+}: Props & { initialCanPublish: boolean; initialRole: Role }) {
   const router = useRouter();
   const supabase = createClient();
   const room = useRoomContext();
@@ -104,12 +103,20 @@ function ChamberUI({ chamberId, topic, hostName, hostId, currentUserId }: Props)
   const [reactions, setReactions] = useState<Reaction[]>([]);
   const [reactOpen, setReactOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [refreshKey, setRefreshKey] = useState(0);
 
-  // ── Load + subscribe to DB participants ─────────────────
+  // When refreshKey changes, we force a token refetch by reloading the page.
+  // Simpler and more reliable than trying to hot-swap tokens.
+  useEffect(() => {
+    if (refreshKey === 0) return;
+    // The server page will re-mint the token on next navigation.
+    router.refresh();
+  }, [refreshKey, router]);
+
   const load = useCallback(async () => {
     const { data } = await supabase
       .from('chamber_participants')
-      .select('user_id, role, hand_raised, joined_at, profile:profiles(name)')
+      .select('user_id, role, hand_raised, profile:profiles(name)')
       .eq('chamber_id', chamberId);
     const map: Record<string, DBP> = {};
     (data ?? []).forEach((r: any) => {
@@ -117,7 +124,6 @@ function ChamberUI({ chamberId, topic, hostName, hostId, currentUserId }: Props)
         user_id: r.user_id,
         role: r.role,
         hand_raised: r.hand_raised,
-        joined_at: r.joined_at,
         name: r.profile?.name ?? 'Advocate',
       };
     });
@@ -128,21 +134,33 @@ function ChamberUI({ chamberId, topic, hostName, hostId, currentUserId }: Props)
     load();
     const ch = supabase
       .channel(`chamber:${chamberId}`)
-      .on(
-        'postgres_changes',
+      .on('postgres_changes',
         { event: '*', schema: 'public', table: 'chamber_participants', filter: `chamber_id=eq.${chamberId}` },
-        () => load()
-      )
-      .on(
-        'postgres_changes',
+        (payload: any) => {
+          load();
+          // If our own role changed, refetch the token by re-navigating.
+          if (payload.new?.user_id === currentUserId && payload.new?.role !== payload.old?.role) {
+            setRefreshKey(k => k + 1);
+          }
+        })
+      .on('postgres_changes',
         { event: 'UPDATE', schema: 'public', table: 'chambers', filter: `id=eq.${chamberId}` },
-        (payload: any) => { if (payload.new.status === 'ended') router.push('/chambers'); }
-      )
+        (payload: any) => { if (payload.new.status === 'ended') router.push('/chambers'); })
       .subscribe();
     return () => { supabase.removeChannel(ch); };
-  }, [supabase, chamberId, load, router]);
+  }, [supabase, chamberId, load, router, currentUserId]);
 
-  // ── Merge LiveKit participants with DB rows ─────────────
+  // When LiveKit tells us our own permissions changed, re-render.
+  useEffect(() => {
+    if (!room) return;
+    const onPerm = () => {
+      // localParticipant permissions updated by server; nothing to do,
+      // the useLocalParticipant hook re-renders with new values.
+    };
+    room.on(RoomEvent.ParticipantPermissionsChanged, onPerm);
+    return () => { room.off(RoomEvent.ParticipantPermissionsChanged, onPerm); };
+  }, [room]);
+
   const rows: Row[] = useMemo(() => {
     const seen = new Set<string>();
     const merged: Row[] = lkParticipants.map(p => {
@@ -158,7 +176,6 @@ function ChamberUI({ chamberId, topic, hostName, hostId, currentUserId }: Props)
         live: true,
       };
     });
-    // Include DB rows for people who haven't connected yet
     Object.values(db).forEach(r => {
       if (seen.has(r.user_id)) return;
       merged.push({
@@ -180,28 +197,29 @@ function ChamberUI({ chamberId, topic, hostName, hostId, currentUserId }: Props)
   const requests = listeners.filter(r => r.hand);
 
   const myRow = db[currentUserId];
-  const myRole: Role = isHost ? 'host' : (myRow?.role ?? 'listener');
-  const canPublish = myRole === 'host' || myRole === 'speaker';
-  const myHand = myRow?.hand_raised ?? false;
+  const myRole: Role = isHost ? 'host' : (myRow?.role ?? initialRole);
+  // Source of truth for mic: LiveKit's own permission, refreshed from token.
+  const lkCanPublish = localParticipant?.permissions?.canPublish ?? initialCanPublish;
   const micOn = localParticipant?.isMicrophoneEnabled ?? false;
 
-  // ── Reactions + admin events via LiveKit data channel ───
   useEffect(() => {
     if (!room) return;
     const handler = (payload: Uint8Array, participant?: Participant) => {
       try {
         const msg = JSON.parse(new TextDecoder().decode(payload));
         if (msg.type === 'reaction') {
-          pushReaction(msg.emoji, participant?.name || 'Someone');
+          pushReaction(msg.emoji);
         } else if (msg.type === 'promoted' && msg.target === currentUserId) {
           setToast('You have been invited to speak');
           setTimeout(() => setToast(null), 4000);
+          setRefreshKey(k => k + 1);
         } else if (msg.type === 'demoted' && msg.target === currentUserId) {
           setToast('You were moved to listener');
           setTimeout(() => setToast(null), 4000);
+          setRefreshKey(k => k + 1);
         } else if (msg.type === 'removed' && msg.target === currentUserId) {
           setToast('The host removed you from this chamber');
-          setTimeout(() => { router.push('/chambers'); }, 1500);
+          setTimeout(() => router.push('/chambers'), 1500);
         }
       } catch {}
     };
@@ -210,14 +228,14 @@ function ChamberUI({ chamberId, topic, hostName, hostId, currentUserId }: Props)
   }, [room, currentUserId, router]);
 
   const reactionId = useRef(0);
-  function pushReaction(emoji: string, name: string) {
+  function pushReaction(emoji: string) {
     const id = ++reactionId.current;
-    setReactions(r => [...r, { id, emoji, name }]);
+    setReactions(r => [...r, { id, emoji }]);
     setTimeout(() => setReactions(r => r.filter(x => x.id !== id)), 2600);
   }
 
   async function sendReaction(emoji: string) {
-    pushReaction(emoji, 'You');
+    pushReaction(emoji);
     try {
       await localParticipant?.publishData(
         new TextEncoder().encode(JSON.stringify({ type: 'reaction', emoji })),
@@ -227,9 +245,13 @@ function ChamberUI({ chamberId, topic, hostName, hostId, currentUserId }: Props)
     setReactOpen(false);
   }
 
-  // ── Actions ─────────────────────────────────────────────
   async function toggleMic() {
-    if (!localParticipant || !canPublish) return;
+    if (!localParticipant) return;
+    if (!lkCanPublish) {
+      setToast('You do not have permission to speak');
+      setTimeout(() => setToast(null), 2500);
+      return;
+    }
     try {
       await localParticipant.setMicrophoneEnabled(!localParticipant.isMicrophoneEnabled);
     } catch (e: any) {
@@ -239,7 +261,7 @@ function ChamberUI({ chamberId, topic, hostName, hostId, currentUserId }: Props)
   }
 
   async function requestToSpeak() {
-    const next = !myHand;
+    const next = !myRow?.hand_raised;
     await supabase.from('chamber_participants')
       .update({ hand_raised: next })
       .eq('chamber_id', chamberId).eq('user_id', currentUserId);
@@ -260,9 +282,11 @@ function ChamberUI({ chamberId, topic, hostName, hostId, currentUserId }: Props)
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ chamberId, action, targetUserId }),
     });
-    if (!r.ok) { setToast(await r.text()); setTimeout(() => setToast(null), 3000); return; }
-
-    // Notify the target via data channel
+    if (!r.ok) {
+      setToast(await r.text());
+      setTimeout(() => setToast(null), 3000);
+      return;
+    }
     if (targetUserId && action !== 'mute') {
       const type = action === 'promote' ? 'promoted' : 'demoted';
       try {
@@ -281,15 +305,12 @@ function ChamberUI({ chamberId, topic, hostName, hostId, currentUserId }: Props)
     router.push('/chambers');
   }
 
-  // ── Render ──────────────────────────────────────────────
   const status = conn !== ConnectionState.Connected ? ` · ${conn}` : '';
 
   return (
     <>
-      {/* Top bar */}
       <div className="mb-2 flex items-center justify-between">
-        <button onClick={leave} className="flex items-center gap-1"
-                style={{ color: 'var(--mute)' }}>
+        <button onClick={leave} className="flex items-center gap-1" style={{ color: 'var(--mute)' }}>
           ← All chambers
         </button>
         {isHost && (
@@ -317,10 +338,8 @@ function ChamberUI({ chamberId, topic, hostName, hostId, currentUserId }: Props)
         {hostName} · {speakers.length} speaking · {listeners.length} listening{status}
       </p>
 
-      {/* Speakers */}
       <div className="mt-5">
-        <div className="mb-2 text-xs font-semibold uppercase tracking-wide"
-             style={{ color: 'var(--mute)' }}>
+        <div className="mb-2 text-xs font-semibold uppercase tracking-wide" style={{ color: 'var(--mute)' }}>
           Speaking
         </div>
         <div className="grid grid-cols-3 gap-x-2 gap-y-4">
@@ -337,46 +356,34 @@ function ChamberUI({ chamberId, topic, hostName, hostId, currentUserId }: Props)
         </div>
       </div>
 
-      {/* Listeners */}
       {listeners.length > 0 && (
         <div className="mt-6">
           <div className="mb-2 flex items-center justify-between">
-            <span className="text-xs font-semibold uppercase tracking-wide"
-                  style={{ color: 'var(--mute)' }}>
+            <span className="text-xs font-semibold uppercase tracking-wide" style={{ color: 'var(--mute)' }}>
               Listening · {listeners.length}
             </span>
             {isHost && listeners.some(l => l.hand) && (
-              <button onClick={() => setSheet('requests')}
-                      className="text-xs underline"
-                      style={{ color: 'var(--acc)' }}>
+              <button onClick={() => setSheet('requests')} className="text-xs underline" style={{ color: 'var(--acc)' }}>
                 {listeners.filter(l => l.hand).length} raised hand
                 {listeners.filter(l => l.hand).length === 1 ? '' : 's'}
               </button>
             )}
           </div>
           <div className="flex flex-wrap gap-2">
-            {listeners.map(r => (
-              <ListenerChip key={r.identity} r={r} />
-            ))}
+            {listeners.map(r => <ListenerChip key={r.identity} r={r} />)}
           </div>
         </div>
       )}
 
-      {/* Reaction particles */}
       <div className="pointer-events-none fixed inset-0 z-40">
         {reactions.map(rc => (
-          <span key={rc.id}
-                className="absolute animate-[rise_2.6s_ease-out_forwards] text-3xl"
-                style={{
-                  bottom: '180px',
-                  left: `${20 + Math.random() * 60}%`,
-                }}>
+          <span key={rc.id} className="absolute animate-[rise_2.6s_ease-out_forwards] text-3xl"
+                style={{ bottom: '180px', left: `${20 + Math.random() * 60}%` }}>
             {rc.emoji}
           </span>
         ))}
       </div>
 
-      {/* Toast */}
       {toast && (
         <div className="fixed inset-x-0 z-50 mx-auto max-w-[560px] px-3"
              style={{ bottom: 'calc(140px + env(safe-area-inset-bottom, 0px))' }}>
@@ -387,15 +394,13 @@ function ChamberUI({ chamberId, topic, hostName, hostId, currentUserId }: Props)
         </div>
       )}
 
-      {/* Reaction picker */}
       {reactOpen && (
         <div className="fixed inset-x-0 z-40 mx-auto max-w-[560px] px-3"
              style={{ bottom: 'calc(140px + env(safe-area-inset-bottom, 0px))' }}>
           <div className="flex justify-center gap-2 rounded-full border p-2"
                style={{ background: 'var(--card)', borderColor: 'var(--line)' }}>
             {REACTIONS.map(e => (
-              <button key={e} onClick={() => sendReaction(e)}
-                      className="text-2xl leading-none p-1">
+              <button key={e} onClick={() => sendReaction(e)} className="text-2xl leading-none p-1">
                 {e}
               </button>
             ))}
@@ -403,7 +408,6 @@ function ChamberUI({ chamberId, topic, hostName, hostId, currentUserId }: Props)
         </div>
       )}
 
-      {/* Bottom bar */}
       <div className="fixed inset-x-0 z-30 flex justify-center gap-2 px-3 py-2"
            style={{ bottom: 'calc(62px + env(safe-area-inset-bottom, 0px))' }}>
         {myRole === 'listener' ? (
@@ -412,12 +416,12 @@ function ChamberUI({ chamberId, topic, hostName, hostId, currentUserId }: Props)
             className="flex min-w-[100px] flex-col items-center gap-1 rounded-[14px] border px-3 py-2 text-[11px]"
             style={{
               background: 'var(--card)',
-              borderColor: myHand ? 'var(--acc)' : 'var(--line)',
-              color: myHand ? 'var(--acc)' : 'var(--ink)',
+              borderColor: myRow?.hand_raised ? 'var(--acc)' : 'var(--line)',
+              color: myRow?.hand_raised ? 'var(--acc)' : 'var(--ink)',
             }}
           >
-            <span className="text-lg">{myHand ? '✋' : '👋'}</span>
-            <span>{myHand ? 'Cancel request' : 'Raise hand'}</span>
+            <span className="text-lg">{myRow?.hand_raised ? '✋' : '👋'}</span>
+            <span>{myRow?.hand_raised ? 'Cancel request' : 'Raise hand'}</span>
           </button>
         ) : (
           <button
@@ -427,6 +431,7 @@ function ChamberUI({ chamberId, topic, hostName, hostId, currentUserId }: Props)
               background: 'var(--card)',
               borderColor: micOn ? 'var(--grn)' : 'var(--line)',
               color: micOn ? 'var(--grn)' : 'var(--ink)',
+              opacity: lkCanPublish ? 1 : 0.5,
             }}
           >
             <span className="text-lg">{micOn ? '🎤' : '🔇'}</span>
@@ -474,10 +479,8 @@ function ChamberUI({ chamberId, topic, hostName, hostId, currentUserId }: Props)
         )}
       </div>
 
-      {/* People / Requests sheet */}
       {sheet && (
-        <div className="fixed inset-0 z-50 flex items-end"
-             onClick={() => setSheet(null)}>
+        <div className="fixed inset-0 z-50 flex items-end" onClick={() => setSheet(null)}>
           <div className="mx-auto w-full max-w-[560px] rounded-t-2xl border-t p-4"
                style={{ background: 'var(--card)', borderColor: 'var(--line)', maxHeight: '70vh', overflowY: 'auto' }}
                onClick={e => e.stopPropagation()}>
@@ -485,15 +488,12 @@ function ChamberUI({ chamberId, topic, hostName, hostId, currentUserId }: Props)
               <h3 className="m-0">
                 {sheet === 'requests' ? `Requests (${requests.length})` : 'People'}
               </h3>
-              <button onClick={() => setSheet(null)}
-                      style={{ color: 'var(--mute)' }}>✕</button>
+              <button onClick={() => setSheet(null)} style={{ color: 'var(--mute)' }}>✕</button>
             </div>
 
             {sheet === 'requests' && (
               requests.length === 0 ? (
-                <p className="text-sm" style={{ color: 'var(--mute)' }}>
-                  No pending requests.
-                </p>
+                <p className="text-sm" style={{ color: 'var(--mute)' }}>No pending requests.</p>
               ) : requests.map(r => (
                 <div key={r.identity} className="mb-2 flex items-center justify-between rounded-md border p-3"
                      style={{ borderColor: 'var(--line)' }}>
@@ -505,7 +505,7 @@ function ChamberUI({ chamberId, topic, hostName, hostId, currentUserId }: Props)
                     <span className="text-sm font-semibold">{r.name}</span>
                   </div>
                   <div className="flex gap-2">
-                    <button onClick={() => { control('promote', r.identity); }}
+                    <button onClick={() => control('promote', r.identity)}
                             className="rounded-md px-3 py-1 text-xs font-semibold"
                             style={{ background: 'var(--acc)', color: 'var(--on)' }}>
                       Invite
@@ -522,8 +522,7 @@ function ChamberUI({ chamberId, topic, hostName, hostId, currentUserId }: Props)
 
             {sheet === 'people' && (
               <>
-                <div className="mb-2 text-xs font-semibold uppercase tracking-wide"
-                     style={{ color: 'var(--mute)' }}>
+                <div className="mb-2 text-xs font-semibold uppercase tracking-wide" style={{ color: 'var(--mute)' }}>
                   Speaking
                 </div>
                 {speakers.map(r => (
@@ -548,16 +547,13 @@ function ChamberUI({ chamberId, topic, hostName, hostId, currentUserId }: Props)
                   </div>
                 ))}
 
-                <div className="mb-2 mt-4 text-xs font-semibold uppercase tracking-wide"
-                     style={{ color: 'var(--mute)' }}>
+                <div className="mb-2 mt-4 text-xs font-semibold uppercase tracking-wide" style={{ color: 'var(--mute)' }}>
                   Listening
                 </div>
                 {listeners.map(r => (
                   <div key={r.identity} className="mb-2 flex items-center justify-between rounded-md border p-3"
                        style={{ borderColor: 'var(--line)' }}>
-                    <span className="text-sm">
-                      {r.name}{r.hand ? ' ✋' : ''}
-                    </span>
+                    <span className="text-sm">{r.name}{r.hand ? ' ✋' : ''}</span>
                     {r.hand && (
                       <button onClick={() => control('promote', r.identity)}
                               className="rounded-md px-3 py-1 text-xs font-semibold"
@@ -576,10 +572,6 @@ function ChamberUI({ chamberId, topic, hostName, hostId, currentUserId }: Props)
   );
 }
 
-// ─────────────────────────────────────────────────────────────
-// Tile components
-// ─────────────────────────────────────────────────────────────
-
 function SpeakerTile({
   r, isMe, isHost, onMute, onDemote,
 }: {
@@ -593,9 +585,7 @@ function SpeakerTile({
           background: 'var(--grn)',
           color: '#10281c',
           borderColor: r.speaking ? 'var(--grn)' : 'transparent',
-          boxShadow: r.speaking
-            ? '0 0 0 5px color-mix(in srgb, var(--grn) 25%, transparent)'
-            : 'none',
+          boxShadow: r.speaking ? '0 0 0 5px color-mix(in srgb, var(--grn) 25%, transparent)' : 'none',
         }}
       >
         {ini(r.name)}
@@ -606,20 +596,14 @@ function SpeakerTile({
           </span>
         )}
       </span>
-      <span className="text-[12px] font-semibold">
-        {r.name}{isMe ? ' (you)' : ''}
-      </span>
+      <span className="text-[12px] font-semibold">{r.name}{isMe ? ' (you)' : ''}</span>
       <span className="text-[10px]" style={{ color: 'var(--mute)' }}>
         {r.role === 'host' ? 'Host' : 'Speaker'}{r.speaking ? ' · speaking' : ''}
       </span>
       {isHost && (
         <div className="flex gap-1">
-          <button onClick={onMute}
-                  className="rounded border px-2 py-0.5 text-[10px]"
-                  style={{ borderColor: 'var(--line)' }}>Mute</button>
-          <button onClick={onDemote}
-                  className="rounded border px-2 py-0.5 text-[10px]"
-                  style={{ borderColor: 'var(--line)' }}>Remove</button>
+          <button onClick={onMute} className="rounded border px-2 py-0.5 text-[10px]" style={{ borderColor: 'var(--line)' }}>Mute</button>
+          <button onClick={onDemote} className="rounded border px-2 py-0.5 text-[10px]" style={{ borderColor: 'var(--line)' }}>Remove</button>
         </div>
       )}
     </div>
