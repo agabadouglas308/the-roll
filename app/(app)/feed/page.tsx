@@ -3,25 +3,38 @@ import { createClient } from '@/lib/supabase/server';
 import RealtimePosts from '@/components/RealtimePosts';
 import SearchButton from '@/components/SearchButton';
 import Bell from '@/components/notifications/Bell';
+import FeedComposer from '@/components/FeedComposer';
 import type { Post } from '@/components/PostCard';
 
 export default async function Feed() {
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
 
+  const { data: profile } = await supabase
+    .from('profiles').select('name').eq('id', user!.id).single();
+
   const { data: memberships } = await supabase
     .from('room_members').select('room_id').eq('user_id', user!.id);
   const roomIds = (memberships ?? []).map(m => m.room_id);
 
-  const { data } = await supabase
+  // Fetch Global posts (room_id is null) OR posts in joined rooms
+  let query = supabase
     .from('posts')
     .select(`
       id, body, created_at, room_id, save_count, comment_count,
       author:profiles(name), rooms(name), post_saves(user_id)
     `)
-    .in('room_id', roomIds.length ? roomIds : ['__none__'])
     .order('created_at', { ascending: false })
     .limit(50);
+
+  if (roomIds.length > 0) {
+    const roomFilter = roomIds.map(id => `"${id}"`).join(',');
+    query = query.or(`room_id.is.null,room_id.in.(${roomFilter})`);
+  } else {
+    query = query.is('room_id', null);
+  }
+
+  const { data } = await query;
 
   const initial: Post[] = (data ?? []).map((p: any) => ({
     ...p,
@@ -50,13 +63,9 @@ export default async function Feed() {
         <span className="h-px flex-1" style={{ background: 'var(--line)' }} />
       </div>
 
-      <RealtimePosts initial={initial} roomIds={roomIds} showRoom emptyText="No posts yet." />
+      <FeedComposer name={profile?.name ?? 'Advocate'} />
 
-      {roomIds.length === 0 && (
-        <p className="mt-3 text-sm" style={{ color: 'var(--mute)' }}>
-          <Link href="/rooms" className="underline">Join a room</Link> to see updates here.
-        </p>
-      )}
+      <RealtimePosts initial={initial} roomIds={roomIds} showRoom emptyText="No posts yet." />
     </>
   );
 }
