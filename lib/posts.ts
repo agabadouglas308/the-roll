@@ -15,7 +15,7 @@ export type Post = {
 /** Shared select so every feed surface returns the same post shape. */
 export const POST_SELECT = `
   id, body, created_at, room_id, save_count, comment_count,
-  author:profiles(name, verification), rooms(name), post_saves(user_id)
+  author:profiles!author_id(name, verification), rooms(name), post_saves(user_id)
 `;
 
 type RawPost = {

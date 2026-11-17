@@ -28,7 +28,7 @@ export default function Comments({
   const load = useCallback(async () => {
     const { data, error: loadError } = await supabase
       .from('post_comments')
-      .select('id, body, created_at, author:profiles(name, verification)')
+      .select('id, body, created_at, author:profiles!author_id(name, verification)')
       .eq('post_id', postId)
       .order('created_at');
 
