@@ -52,6 +52,11 @@ export default function RealtimePosts({
         { event: '*', schema: 'public', table: 'posts' },
         () => refetch()
       )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'post_media' },
+        () => refetch()
+      )
       .subscribe();
     return () => { supabase.removeChannel(ch); };
   }, [supabase, roomIds, refetch]);

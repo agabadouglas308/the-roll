@@ -5,6 +5,7 @@ import { createClient } from '@/lib/supabase/client';
 import { fmtCount, handle, ini, timeAgo } from '@/lib/utils';
 import type { Post } from '@/lib/posts';
 import Comments from './Comments';
+import MediaGrid from './MediaGrid';
 
 export type { Post } from '@/lib/posts';
 
@@ -120,9 +121,13 @@ export default function PostCard({
             </Link>
           )}
 
-          <Link href={postHref} className="mt-1 block">
-            <p className="whitespace-pre-wrap text-[15px] leading-relaxed">{post.body}</p>
-          </Link>
+          {post.body.trim().length > 0 && (
+            <Link href={postHref} className="mt-1 block">
+              <p className="whitespace-pre-wrap text-[15px] leading-relaxed">{post.body}</p>
+            </Link>
+          )}
+
+          <MediaGrid media={post.media ?? []} />
 
           <div className="mt-2 flex max-w-[340px] items-center justify-between text-sm"
                style={{ color: 'var(--mute)' }}>
