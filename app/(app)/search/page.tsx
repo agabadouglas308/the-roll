@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/server';
-import PostCard, { type Post } from '@/components/PostCard';
+import PostCard from '@/components/PostCard';
+import { POST_SELECT, mapPost, type Post } from '@/lib/posts';
 
 export default async function Search({
   searchParams,
@@ -19,19 +20,13 @@ export default async function Search({
   if (q && q.trim()) {
     const { data } = await supabase
       .from('posts')
-      .select(`
-        id, body, created_at, room_id, save_count, comment_count,
-        author:profiles(name), rooms(name), post_saves(user_id)
-      `)
+      .select(POST_SELECT)
       .in('room_id', roomIds.length ? roomIds : ['__none__'])
       .ilike('body', `%${q.trim()}%`)
       .order('created_at', { ascending: false })
       .limit(50);
 
-    results = (data ?? []).map((p: any) => ({
-      ...p,
-      saved_by_me: (p.post_saves ?? []).some((s: any) => s.user_id === user!.id),
-    }));
+    results = (data ?? []).map(row => mapPost(row, user!.id));
   }
 
   return (

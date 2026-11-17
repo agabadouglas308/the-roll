@@ -1,19 +1,8 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
-import PostCard, { type Post } from '@/components/PostCard';
-
-type PostRow = {
-  id: string;
-  body: string;
-  created_at: string;
-  room_id: string | null;
-  save_count: number;
-  comment_count: number;
-  author: { name: string } | null;
-  rooms: { name: string } | null;
-  post_saves: { user_id: string }[] | null;
-};
+import PostCard from '@/components/PostCard';
+import { POST_SELECT, mapPost, type Post } from '@/lib/posts';
 
 export default async function PostPage({
   params,
@@ -26,27 +15,13 @@ export default async function PostPage({
 
   const { data } = await supabase
     .from('posts')
-    .select(`
-      id, body, created_at, room_id, save_count, comment_count,
-      author:profiles(name), rooms(name), post_saves(user_id)
-    `)
+    .select(POST_SELECT)
     .eq('id', id)
     .maybeSingle();
 
   if (!data) notFound();
 
-  const row = data as unknown as PostRow;
-  const post: Post = {
-    id: row.id,
-    body: row.body,
-    created_at: row.created_at,
-    room_id: row.room_id,
-    save_count: row.save_count,
-    comment_count: row.comment_count,
-    author: row.author,
-    rooms: row.rooms,
-    saved_by_me: (row.post_saves ?? []).some(s => s.user_id === user!.id),
-  };
+  const post: Post = mapPost(data, user!.id);
 
   return (
     <>

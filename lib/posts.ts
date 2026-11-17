@@ -1,0 +1,50 @@
+export type PostAuthor = { name: string; verification?: string | null };
+
+export type Post = {
+  id: string;
+  body: string;
+  created_at: string;
+  room_id: string | null;
+  save_count: number;
+  comment_count: number;
+  saved_by_me?: boolean;
+  author: PostAuthor | null;
+  rooms?: { name: string } | null;
+};
+
+/** Shared select so every feed surface returns the same post shape. */
+export const POST_SELECT = `
+  id, body, created_at, room_id, save_count, comment_count,
+  author:profiles(name, verification), rooms(name), post_saves(user_id)
+`;
+
+type RawPost = {
+  id: string;
+  body: string;
+  created_at: string;
+  room_id: string | null;
+  save_count?: number | null;
+  comment_count?: number | null;
+  author?: PostAuthor | PostAuthor[] | null;
+  rooms?: { name: string } | { name: string }[] | null;
+  post_saves?: { user_id: string }[] | null;
+};
+
+/** Normalise a Supabase row (joined relations may be arrays) into a Post. */
+export function mapPost(row: unknown, userId: string): Post {
+  const r = row as RawPost;
+  const author = Array.isArray(r.author) ? (r.author[0] ?? null) : (r.author ?? null);
+  const rooms = Array.isArray(r.rooms) ? (r.rooms[0] ?? null) : (r.rooms ?? null);
+
+  return {
+    id: r.id,
+    body: r.body,
+    created_at: r.created_at,
+    room_id: r.room_id,
+    save_count: r.save_count ?? 0,
+    comment_count: r.comment_count ?? 0,
+    author,
+    rooms,
+    saved_by_me: (r.post_saves ?? []).some(s => s.user_id === userId),
+  };
+}

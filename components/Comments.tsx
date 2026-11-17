@@ -1,8 +1,10 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
+import { handle, ini, timeAgo } from '@/lib/utils';
 
-type Row = { id: string; body: string; created_at: string; author: { name: string } | null };
+type Author = { name: string; verification?: string | null };
+type Row = { id: string; body: string; created_at: string; author: Author | null };
 
 export default function Comments({
   postId,
@@ -26,7 +28,7 @@ export default function Comments({
   const load = useCallback(async () => {
     const { data, error: loadError } = await supabase
       .from('post_comments')
-      .select('id, body, created_at, author:profiles(name)')
+      .select('id, body, created_at, author:profiles(name, verification)')
       .eq('post_id', postId)
       .order('created_at');
 
@@ -42,7 +44,7 @@ export default function Comments({
       id: string;
       body: string;
       created_at: string;
-      author: { name: string } | { name: string }[] | null;
+      author: Author | Author[] | null;
     }>;
     const next: Row[] = raw.map(r => ({
       id: r.id,
@@ -103,37 +105,63 @@ export default function Comments({
   return (
     <div className="mt-3 border-t pt-3" style={{ borderColor: 'var(--line)' }}>
       {loading ? (
-        <p className="text-sm" style={{ color: 'var(--mute)' }}>Loading…</p>
+        <p className="text-sm" style={{ color: 'var(--mute)' }}>Loading replies…</p>
       ) : rows.length === 0 ? (
-        <p className="text-sm" style={{ color: 'var(--mute)' }}>No comments yet.</p>
+        <p className="text-sm" style={{ color: 'var(--mute)' }}>No replies yet. Start the conversation.</p>
       ) : (
-        rows.map(c => (
-          <div key={c.id} className="mb-2 text-sm">
-            <b>{c.author?.name ?? 'Advocate'}</b>{' '}
-            <span className="whitespace-pre-wrap">{c.body}</span>
-          </div>
-        ))
+        rows.map(c => {
+          const name = c.author?.name ?? 'Advocate';
+          const verified = c.author?.verification === 'verified';
+          return (
+            <div key={c.id} className="flex gap-2.5 py-2">
+              <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-[10px] font-semibold"
+                    style={{ background: 'var(--grn)', color: '#10281c' }}>
+                {ini(name)}
+              </span>
+              <div className="min-w-0 flex-1 text-sm">
+                <div className="flex flex-wrap items-center gap-x-1.5 leading-5">
+                  <b className="truncate">{name}</b>
+                  {verified && (
+                    <svg width="13" height="13" viewBox="0 0 24 24" aria-label="Verified" role="img" className="shrink-0">
+                      <circle cx="12" cy="12" r="10" fill="var(--grn)" />
+                      <path d="M7.5 12.4l3 3 6-6.4" fill="none" stroke="#10281c" strokeWidth="2.4"
+                            strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                  )}
+                  <span className="truncate text-xs" style={{ color: 'var(--mute)' }}>{handle(name)}</span>
+                  <span aria-hidden="true" style={{ color: 'var(--mute)' }}>·</span>
+                  <time suppressHydrationWarning dateTime={c.created_at}
+                        className="text-xs" style={{ color: 'var(--mute)' }}>
+                    {timeAgo(c.created_at)}
+                  </time>
+                </div>
+                <p className="whitespace-pre-wrap text-[14px]">{c.body}</p>
+              </div>
+            </div>
+          );
+        })
       )}
 
       {error && (
         <p className="mt-2 text-xs" style={{ color: 'var(--acc)' }}>{error}</p>
       )}
 
-      <form onSubmit={submit} className="mt-2 flex gap-2">
+      <form onSubmit={submit} className="mt-2 flex items-center gap-2">
         <input
           value={body}
           onChange={e => setBody(e.target.value)}
-          placeholder="Add a comment"
+          placeholder="Post your reply"
           maxLength={2000}
-          className="flex-1 rounded-md border p-2 text-sm"
+          aria-label="Post your reply"
+          className="flex-1 rounded-full border px-3 py-2 text-sm outline-none"
           style={{ background: 'var(--bg)', borderColor: 'var(--line)', color: 'var(--ink)' }}
         />
         <button
           disabled={!body.trim() || sending}
-          className="rounded-md px-3 text-sm font-semibold disabled:opacity-50"
+          className="rounded-full px-4 py-1.5 text-sm font-semibold disabled:opacity-50"
           style={{ background: 'var(--acc)', color: 'var(--on)' }}
         >
-          {sending ? '…' : 'Send'}
+          {sending ? '…' : 'Reply'}
         </button>
       </form>
     </div>

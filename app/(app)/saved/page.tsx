@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/server';
-import PostCard, { type Post } from '@/components/PostCard';
+import PostCard from '@/components/PostCard';
+import { POST_SELECT, mapPost, type Post } from '@/lib/posts';
 
 export default async function Saved() {
   const supabase = await createClient();
@@ -10,16 +11,13 @@ export default async function Saved() {
     .from('post_saves')
     .select(`
       created_at,
-      post:posts (
-        id, body, created_at, room_id, save_count, comment_count,
-        author:profiles(name), rooms(name)
-      )
+      post:posts (${POST_SELECT})
     `)
     .eq('user_id', user!.id)
     .order('created_at', { ascending: false });
 
-  const posts: Post[] = ((data ?? []) as unknown as Array<{ post: Post | null }>)
-    .map(r => r.post)
+  const posts: Post[] = ((data ?? []) as unknown as Array<{ post: unknown | null }>)
+    .map(r => (r.post ? mapPost(r.post, user!.id) : null))
     .filter((p): p is Post => Boolean(p))
     .map(p => ({ ...p, saved_by_me: true }));
 

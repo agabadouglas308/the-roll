@@ -1,7 +1,8 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
-import PostCard, { type Post } from './PostCard';
+import { POST_SELECT, mapPost, type Post } from '@/lib/posts';
+import PostCard from './PostCard';
 
 export default function RealtimePosts({
   initial,
@@ -23,10 +24,7 @@ export default function RealtimePosts({
 
     let query = supabase
       .from('posts')
-      .select(`
-        id, body, created_at, room_id, save_count, comment_count,
-        author:profiles(name), rooms(name), post_saves(user_id)
-      `)
+      .select(POST_SELECT)
       .order('created_at', { ascending: false })
       .limit(50);
 
@@ -38,15 +36,11 @@ export default function RealtimePosts({
     }
 
     const { data } = await query;
-
-    const mapped = (data ?? []).map((p: any) => ({
-      ...p,
-      saved_by_me: (p.post_saves ?? []).some((s: any) => s.user_id === user.id),
-    }));
-    setPosts(mapped);
+    setPosts((data ?? []).map(row => mapPost(row, user.id)));
   }, [supabase, roomIds]);
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setPosts(initial);
   }, [initial]);
 

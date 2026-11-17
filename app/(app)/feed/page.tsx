@@ -1,10 +1,8 @@
-import Link from 'next/link';
 import { createClient } from '@/lib/supabase/server';
-import RealtimePosts from '@/components/RealtimePosts';
+import FeedTimeline from '@/components/FeedTimeline';
 import SearchButton from '@/components/SearchButton';
 import Bell from '@/components/notifications/Bell';
-import FeedComposer from '@/components/FeedComposer';
-import type { Post } from '@/components/PostCard';
+import { POST_SELECT, mapPost, type Post } from '@/lib/posts';
 
 export default async function Feed() {
   const supabase = await createClient();
@@ -17,29 +15,32 @@ export default async function Feed() {
     .from('room_members').select('room_id').eq('user_id', user!.id);
   const roomIds = (memberships ?? []).map(m => m.room_id);
 
-  // Fetch Global posts (room_id is null) OR posts in joined rooms
-  let query = supabase
+  // "For you": global posts plus posts in rooms the user has joined.
+  let allQuery = supabase
     .from('posts')
-    .select(`
-      id, body, created_at, room_id, save_count, comment_count,
-      author:profiles(name), rooms(name), post_saves(user_id)
-    `)
+    .select(POST_SELECT)
     .order('created_at', { ascending: false })
     .limit(50);
 
   if (roomIds.length > 0) {
     const roomFilter = roomIds.map(id => `"${id}"`).join(',');
-    query = query.or(`room_id.is.null,room_id.in.(${roomFilter})`);
+    allQuery = allQuery.or(`room_id.is.null,room_id.in.(${roomFilter})`);
   } else {
-    query = query.is('room_id', null);
+    allQuery = allQuery.is('room_id', null);
   }
 
-  const { data } = await query;
+  // "Your posts": everything this user has posted, anywhere.
+  const mineQuery = supabase
+    .from('posts')
+    .select(POST_SELECT)
+    .eq('author_id', user!.id)
+    .order('created_at', { ascending: false })
+    .limit(50);
 
-  const initial: Post[] = (data ?? []).map((p: any) => ({
-    ...p,
-    saved_by_me: (p.post_saves ?? []).some((s: any) => s.user_id === user!.id),
-  }));
+  const [{ data: allData }, { data: mineData }] = await Promise.all([allQuery, mineQuery]);
+
+  const initial: Post[] = (allData ?? []).map(row => mapPost(row, user!.id));
+  const mineInitial: Post[] = (mineData ?? []).map(row => mapPost(row, user!.id));
 
   return (
     <>
@@ -57,15 +58,12 @@ export default async function Feed() {
         </div>
       </header>
 
-      <div className="my-5 flex items-center gap-3 text-[15px]" style={{ color: 'var(--acc)' }}>
-        <span className="h-px flex-1" style={{ background: 'var(--line)' }} />
-        Your network
-        <span className="h-px flex-1" style={{ background: 'var(--line)' }} />
-      </div>
-
-      <FeedComposer name={profile?.name ?? 'Advocate'} />
-
-      <RealtimePosts initial={initial} roomIds={roomIds} showRoom emptyText="No posts yet." />
+      <FeedTimeline
+        initial={initial}
+        mineInitial={mineInitial}
+        roomIds={roomIds}
+        name={profile?.name ?? 'Advocate'}
+      />
     </>
   );
 }
