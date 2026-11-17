@@ -132,25 +132,53 @@ export default function FeedComposer({
     }
 
     setPhase('posting');
-    const { data: inserted, error: insertError } = await supabase
+
+    // PostgREST does not accept nested inserts, so the post and its media are
+    // written in two steps.
+    const { data: created, error: insertError } = await supabase
       .from('posts')
       .insert({
         author_id: user.id,
         room_id: null, // Global post
         body: text,
-        ...(uploaded.length > 0
-          ? { post_media: uploaded.map((m, i) => ({ url: m.url, kind: m.kind, sort: i })) }
-          : {}),
       })
-      .select(POST_SELECT)
+      .select('id')
       .single();
-    setPhase('idle');
 
-    if (insertError) {
+    if (insertError || !created) {
+      setPhase('idle');
       await removeMedia(uploaded.map(u => u.path));
-      setError(insertError.message);
+      setError(insertError?.message ?? 'Could not publish the post.');
       return;
     }
+
+    if (uploaded.length > 0) {
+      const { error: mediaError } = await supabase.from('post_media').insert(
+        uploaded.map((m, i) => ({
+          post_id: created.id,
+          url: m.url,
+          kind: m.kind,
+          sort: i,
+        }))
+      );
+
+      if (mediaError) {
+        // Don't leave a post behind with missing attachments.
+        setPhase('idle');
+        await removeMedia(uploaded.map(u => u.path));
+        await supabase.from('posts').delete().eq('id', created.id);
+        setError(mediaError.message);
+        return;
+      }
+    }
+
+    // Re-read through the shared select so the new card has its author and media.
+    const { data: inserted } = await supabase
+      .from('posts')
+      .select(POST_SELECT)
+      .eq('id', created.id)
+      .single();
+    setPhase('idle');
 
     setBody('');
     clearAttachments();
