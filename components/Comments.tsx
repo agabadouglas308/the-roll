@@ -6,40 +6,59 @@ type Row = { id: string; body: string; created_at: string; author: { name: strin
 
 export default function Comments({
   postId,
-  onDelta,
+  onCountChange,
 }: {
   postId: string;
-  onDelta: (d: number) => void;
+  onCountChange: (count: number) => void;
 }) {
   const supabase = createClient();
   const [rows, setRows] = useState<Row[]>([]);
   const [body, setBody] = useState('');
   const [loading, setLoading] = useState(true);
-  const lastCount = useRef(0);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState('');
+  const countRef = useRef(onCountChange);
+
+  useEffect(() => {
+    countRef.current = onCountChange;
+  }, [onCountChange]);
 
   const load = useCallback(async () => {
-    const { data } = await supabase
+    const { data, error: loadError } = await supabase
       .from('post_comments')
       .select('id, body, created_at, author:profiles(name)')
       .eq('post_id', postId)
       .order('created_at');
 
+    if (loadError) {
+      setError(loadError.message);
+      setLoading(false);
+      return;
+    }
+
     // Supabase may widen the joined relation to an array in its TS types.
     // Normalize it back to the runtime shape we actually want.
-    const next: Row[] = (data ?? []).map((r: any) => ({
+    const raw = (data ?? []) as Array<{
+      id: string;
+      body: string;
+      created_at: string;
+      author: { name: string } | { name: string }[] | null;
+    }>;
+    const next: Row[] = raw.map(r => ({
       id: r.id,
       body: r.body,
       created_at: r.created_at,
       author: Array.isArray(r.author) ? (r.author[0] ?? null) : (r.author ?? null),
     }));
 
-    onDelta(next.length - lastCount.current);
-    lastCount.current = next.length;
     setRows(next);
+    countRef.current(next.length);
     setLoading(false);
-  }, [postId, supabase, onDelta]);
+  }, [postId, supabase]);
 
   useEffect(() => {
+    // Loading comments is a data fetch; its setState calls are async.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     load();
     const ch = supabase
       .channel(`comments:${postId}`)
@@ -54,14 +73,31 @@ export default function Comments({
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (!body.trim()) return;
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return;
     const text = body.trim();
-    setBody('');
-    await supabase.from('post_comments').insert({
-      post_id: postId, author_id: user.id, body: text,
+    if (!text || sending) return;
+
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) {
+      setError('Sign in to comment.');
+      return;
+    }
+
+    setSending(true);
+    setError('');
+    const { error: insertError } = await supabase.from('post_comments').insert({
+      post_id: postId,
+      author_id: user.id,
+      body: text,
     });
+    setSending(false);
+
+    if (insertError) {
+      setError(insertError.message);
+      return;
+    }
+
+    setBody('');
+    load();
   }
 
   return (
@@ -78,17 +114,26 @@ export default function Comments({
           </div>
         ))
       )}
+
+      {error && (
+        <p className="mt-2 text-xs" style={{ color: 'var(--acc)' }}>{error}</p>
+      )}
+
       <form onSubmit={submit} className="mt-2 flex gap-2">
         <input
           value={body}
           onChange={e => setBody(e.target.value)}
           placeholder="Add a comment"
+          maxLength={2000}
           className="flex-1 rounded-md border p-2 text-sm"
           style={{ background: 'var(--bg)', borderColor: 'var(--line)', color: 'var(--ink)' }}
         />
-        <button className="rounded-md px-3 text-sm font-semibold"
-                style={{ background: 'var(--acc)', color: 'var(--on)' }}>
-          Send
+        <button
+          disabled={!body.trim() || sending}
+          className="rounded-md px-3 text-sm font-semibold disabled:opacity-50"
+          style={{ background: 'var(--acc)', color: 'var(--on)' }}
+        >
+          {sending ? '…' : 'Send'}
         </button>
       </form>
     </div>

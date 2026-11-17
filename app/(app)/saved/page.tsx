@@ -18,17 +18,17 @@ export default async function Saved() {
     .eq('user_id', user!.id)
     .order('created_at', { ascending: false });
 
-  const posts: Post[] = (data ?? [])
-    .map((r: any) => r.post)
-    .filter(Boolean)
-    .map((p: any) => ({ ...p, saved_by_me: true }));
+  const posts: Post[] = ((data ?? []) as unknown as Array<{ post: Post | null }>)
+    .map(r => r.post)
+    .filter((p): p is Post => Boolean(p))
+    .map(p => ({ ...p, saved_by_me: true }));
 
   return (
     <>
       <h1 className="mb-4 text-[28px]">Saved</h1>
       {posts.length === 0 && (
         <p style={{ color: 'var(--mute)' }}>
-          Nothing saved yet. Tap the bookmark on any post.
+          Nothing saved yet. Tap the heart on any post to like and save it.
         </p>
       )}
       {posts.map(p => <PostCard key={p.id} post={p} showRoom />)}
